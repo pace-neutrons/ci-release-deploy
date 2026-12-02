@@ -46,18 +46,19 @@ function New-GitHubRelease {
   }
 
   try {
-    [Net.ServicePointManager]::SecurityProtocol = "tls12, tls11, tls"
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::Expect100Continue = $false
     $result = `
       Invoke-RestMethod `
         -URI $releases_url `
         -Headers @{Authorization = "token $AuthToken"} `
         -Method 'POST' `
         -ContentType "application/json" `
-        -Body ($payload | ConvertTo-Json)
+        -Body ($payload | ConvertTo-Json) `
+        -DisableKeepAlive
     return $result
   } catch {
-    $_.Exception.Response
-    $_.ErrorDetails.Message
+    Write-HttpErrorDetails $_
     exit 1
   }
 }
@@ -87,19 +88,40 @@ function Publish-ReleaseAsset() {
   $upload_url = $BASE_RELEASES_URL -f @("uploads", "$RepoOwner", "$RepoName")
   $full_upload_url = "${upload_url}/${ReleaseID}/assets?name=${AssetName}"
 
-  [Net.ServicePointManager]::SecurityProtocol = "tls12, tls11, tls"
-  try {
-    Write-Output "Uploading asset $AssetPath to $full_upload_url..."
-    Invoke-RestMethod `
-      -URI "$full_upload_url" `
-      -Headers @{Authorization = "token $AuthToken"} `
-      -Method 'POST' `
-      -ContentType "application/$AssetType" `
-      -InFile "$AssetPath"
-  } catch {
-    $_.Exception
-    $_.ErrorDetails.Message
-    exit 1
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  [Net.ServicePointManager]::Expect100Continue = $false
+
+  $maxAttempts = 3
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    try {
+      Write-Output "Uploading asset $AssetPath to $full_upload_url (attempt $attempt/$maxAttempts)..."
+      Invoke-RestMethod `
+        -URI "$full_upload_url" `
+        -Headers @{Authorization = "token $AuthToken"} `
+        -Method 'POST' `
+        -ContentType "application/$AssetType" `
+        -InFile "$AssetPath" `
+        -DisableKeepAlive `
+        -TimeoutSec 600
+      return
+    } catch {
+      Write-HttpErrorDetails $_
+      if ($attempt -eq $maxAttempts) {
+        exit 1
+      }
+      Start-Sleep -Seconds (5 * $attempt)
+    }
+  }
+}
+
+function Write-HttpErrorDetails {
+  param($ErrorRecord)
+  $ErrorRecord.Exception.ToString()
+  if ($ErrorRecord.Exception.InnerException) {
+    Write-Output "Inner exception: $($ErrorRecord.Exception.InnerException.Message)"
+  }
+  if ($ErrorRecord.ErrorDetails -and $ErrorRecord.ErrorDetails.Message) {
+    $ErrorRecord.ErrorDetails.Message
   }
 }
 
